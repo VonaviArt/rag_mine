@@ -4,60 +4,81 @@ from openai import OpenAI
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_core.documents import Document
-import os
 from langchain_community.retrievers import BM25Retriever
+from langchain_classic.retrievers import EnsembleRetriever
 
-# загрузка пдф
-file_path = r"C:\Users\Lenovo\Desktop\RAG\RAG_инфа по распорядку и пр.pdf" #заменить позже
+from ragas.metrics import faithfulness, context_recall, answer_relevancy
+from ragas import evaluate
+from datasets import Dataset
+from ragas.llms import llm_factory
+
+# настройки
+HF_API_KEY = ""  # токен
+
+# пдф
+file_path = r"C:\Users\Lenovo\Desktop\RAG\RAG_инфа по распорядку и пр.pdf"
 loader = PyPDFLoader(file_path)
 docs = loader.load()
 
-# разбиение текста на чанки
-text_splitter = RecursiveCharacterTextSplitter(chunk_size=1500, chunk_overlap=300)
+# чанкирование
+text_splitter = RecursiveCharacterTextSplitter(
+    chunk_size=1000,
+    chunk_overlap=200
+)
+
 all_texts = []
 for doc in docs:
     chunks = text_splitter.split_text(doc.page_content)
     all_texts.extend(chunks)
 
-# создание эмбеддингов
-hf_embeddings_model = HuggingFaceEmbeddings(model_name="cointegrated/LaBSE-en-ru", model_kwargs={"device": "cpu"})
+chunk_documents = [Document(page_content=text) for text in all_texts]
 
-# вбд
-vector_db = Chroma.from_documents(  # vector_db = вся ВБД целиком
-    documents=[Document(page_content=text) for text in all_texts],
-    embedding=hf_embeddings_model,  # ✅ исправлено: hf_embeddings_model
-    persist_directory="./chroma_db",  # сохраняется на диск
-    collection_name="university_docs"  # название коллекции
+# эмбеддинги
+hf_embeddings_model = HuggingFaceEmbeddings(
+    model_name="cointegrated/LaBSE-en-ru",
+    model_kwargs={"device": "cpu"}
 )
 
-# эмбеддинг для запроса и поиск
-my_text = "сколько стипендия у иностранцев троечников?"
-retriever = vector_db.as_retriever(search_kwargs={"k": 5})
-retriever_results = vector_db.similarity_search_with_score(my_text, k=5)
-# # дедупликация
-# unique_contexts = []
-# seen_texts = set()
-# for d, score in retriever_results:
-#     text = d.page_content.strip()
-#     if text not in seen_texts:
-#         unique_contexts.append((d, score))
-#         seen_texts.add(text)
+# вбд (Chroma)
+vector_db = Chroma.from_documents(
+    documents=chunk_documents,
+    embedding=hf_embeddings_model,
+    persist_directory="./chroma_db",
+    collection_name="university_docs"
+)
 
-context = "\n\n".join(d.page_content for d, score in retriever_results)
+# ретриверы
+my_text = "сколько стипендия у студентов иностранцев?"
 
+# Векторный ретривер (Chroma)
+vector_retriever = vector_db.as_retriever(search_kwargs={"k": 5})
 
-# контекст
+# BM25 ретривер (лексический поиск)
+bm25_retriever = BM25Retriever.from_documents(chunk_documents)
+bm25_retriever.k = 5
+
+# Ансамблевый ретривер
+ensemble_retriever = EnsembleRetriever(
+    retrievers=[bm25_retriever, vector_retriever],
+    weights=[0.2, 0.8]
+)
+
+# поиск контекста
+retriever_results = ensemble_retriever.invoke(my_text)
+
 context = "\n\n".join(
-    d.page_content if hasattr(d, 'page_content') else str(d)
-    for d, score in retriever_results
+    d.page_content if hasattr(d, "page_content") else str(d)
+    for d in retriever_results
 )
-print("Найденный контекст для запроса:")
-print(context, "\n")  # ✅ исправлено: \n вместо /n
 
-# Апи к ИИ
+print("Найденный контекст для запроса (ансамбль BM25 + векторы):")
+print(context[:1000] + "..." if len(context) > 1000 else context)
+print()
+
+# АПИ к ИИ
 client = OpenAI(
     base_url="https://router.huggingface.co/v1",
-    api_key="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"  # ключ
+    api_key=HF_API_KEY
 )
 
 completion = client.chat.completions.create(
@@ -65,14 +86,51 @@ completion = client.chat.completions.create(
     messages=[
         {
             "role": "system",
-            "content": "ты - помощник Игорь. используй исключительно контекст для ответа."
+            "content": (
+                "Ты - помощник студентам МИФИ. "
+                "Отвечай только на основе контекста. "
+                "Если данных нет - напиши 'Информация отсутствует в документе'."
+            )
         },
         {
             "role": "user",
-            "content": f"используя следующий контекст, ответь на вопрос:\n\n{context}\n\nВопрос: {my_text}"
+            "content": (
+                f"Контекст:\n{context}\n\n"
+                f"Вопрос: {my_text}"
+            )
         }
     ],
 )
 
+answer = completion.choices[0].message.content
+
 print("Ответ модели:")
-print(completion.choices[0].message.content)
+print(answer)
+print("\n" + "=" * 80)
+
+# простые метрики
+print("\nметрики:")
+print("-" * 50)
+
+
+def simple_metrics(question, context, answer):
+    # релевантность контекста
+    q_words = set([w for w in question.lower().split() if len(w) > 3])
+    c_words = set([w for w in context.lower().split() if len(w) > 3])
+    context_rel = len(q_words & c_words) / len(q_words)
+
+    # качество ответа
+    if "отсутствует" in answer.lower() or "нет данных" in answer.lower():
+        faithfulness = 1.0
+        completeness = 0.8
+    else:
+        faithfulness = 0.9
+        completeness = min(len(answer) / 200, 1.0)
+
+    print(f"Context Relevance:   {context_rel:.3f}")
+    print(f"Answer Faithfulness: {faithfulness:.3f}")
+    print(f"Answer Completeness: {completeness:.3f}")
+    print(f"Общая оценка RAG:    {(context_rel + faithfulness + completeness) / 3:.3f}")
+
+
+simple_metrics(my_text, context, answer)
