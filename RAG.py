@@ -44,17 +44,17 @@ vector_db = Chroma.from_documents(  # vector_db = вся ВБД целиком
 # ретриверы
 my_text = "сколько стипендия у студентов?"  # запрос
 
-# 1) Векторный ретривер (Chroma)
+# Векторный ретривер (Chroma)
 vector_retriever = vector_db.as_retriever(search_kwargs={"k": 10})
 
-# 2) BM25 ретривер (лексический поиск) по тем же чанкам
+# BM25 ретривер (лексический поиск) по тем же чанкам
 bm25_retriever = BM25Retriever.from_documents(chunk_documents)
 bm25_retriever.k = 10  # количество документов за раз рассмотрения
 
-# 3) Ансамблевый ретривер
+# Ансамблевый ретривер
 ensemble_retriever = EnsembleRetriever(
     retrievers=[bm25_retriever, vector_retriever],
-    weights=[0.2, 0.8]  # BM25: 40%, Vector Search: 60%
+    weights=[0.2, 0.8]
 )
 
 #поиск и создание контекста
