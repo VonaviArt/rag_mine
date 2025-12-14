@@ -42,14 +42,14 @@ vector_db = Chroma.from_documents(  # vector_db = вся ВБД целиком
 )
 
 # ретриверы
-my_text = "сколько стипендия у студентов?"  # запрос
+my_text = "сколько стипендия у студентов иностранцев?"  # запрос
 
 # Векторный ретривер (Chroma)
-vector_retriever = vector_db.as_retriever(search_kwargs={"k": 10})
+vector_retriever = vector_db.as_retriever(search_kwargs={"k": 5})
 
 # BM25 ретривер (лексический поиск) по тем же чанкам
 bm25_retriever = BM25Retriever.from_documents(chunk_documents)
-bm25_retriever.k = 10  # количество документов за раз рассмотрения
+bm25_retriever.k = 5  # количество документов за раз рассмотрения
 
 # Ансамблевый ретривер
 ensemble_retriever = EnsembleRetriever(
@@ -73,7 +73,7 @@ print(context, "\n")  # \n для переноса строки
 # АПИ к ИИ
 client = OpenAI(
     base_url="https://router.huggingface.co/v1",
-    api_key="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"  # ключ
+    api_key=""  # ключ
 )
 
 completion = client.chat.completions.create(
@@ -81,7 +81,7 @@ completion = client.chat.completions.create(
     messages=[
         {
             "role": "system",
-            "content": "ты - помощник. Расскажи подробно о вопросе, опираясь на корректные данные. При отсутствии оных напиши об этом пользователю"
+            "content": "ты - помощник. Расскажи подробно о вопросе, опираясь на корректные данные. При отсутствии оных напиши об этом пользователю и посоветуй уточнить запрос или обратиться в деканат или учебный отдел"
         },
         {
             "role": "user",
